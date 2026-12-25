@@ -34,19 +34,34 @@ type Credentials struct {
 }
 
 // Manifest is slack.Manifest plus the manifest fields
-// github.com/slack-go/slack v0.15.0 does not model. Its Features field
-// shadows the embedded slack.Manifest.Features in encoding/json (the
-// shallower field wins), so always set features through Manifest.Features;
-// a value left in Manifest.Manifest.Features is neither sent nor decoded.
+// github.com/slack-go/slack v0.15.0 does not model. Its Features and
+// OAuthConfig fields shadow the embedded slack.Manifest ones in
+// encoding/json (the shallower field wins), so always set them through
+// Manifest.Features and Manifest.OAuthConfig; a value left in
+// Manifest.Manifest is neither sent nor decoded.
 type Manifest struct {
 	slack.Manifest
-	Features Features `json:"features,omitempty"`
+	Features    Features    `json:"features,omitempty"`
+	OAuthConfig OAuthConfig `json:"oauth_config,omitempty"`
 }
 
 // Features is slack.Features plus features.unfurl_domains.
 type Features struct {
 	slack.Features
 	UnfurlDomains []string `json:"unfurl_domains,omitempty"`
+}
+
+// OAuthConfig is slack.OAuthConfig with Scopes shadowed by OAuthScopes.
+type OAuthConfig struct {
+	slack.OAuthConfig
+	Scopes OAuthScopes `json:"scopes,omitempty"`
+}
+
+// OAuthScopes is slack.OAuthScopes plus the optional scope lists.
+type OAuthScopes struct {
+	slack.OAuthScopes
+	BotOptional  []string `json:"bot_optional,omitempty"`
+	UserOptional []string `json:"user_optional,omitempty"`
 }
 
 // Document is an app manifest kept as generic JSON. apps.manifest.export is

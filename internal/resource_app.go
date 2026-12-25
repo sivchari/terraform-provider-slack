@@ -101,8 +101,10 @@ type AppOAuthConfig struct {
 }
 
 type AppOAuthScopes struct {
-	Bot  types.List `tfsdk:"bot"`
-	User types.List `tfsdk:"user"`
+	Bot          types.List `tfsdk:"bot"`
+	BotOptional  types.List `tfsdk:"bot_optional"`
+	User         types.List `tfsdk:"user"`
+	UserOptional types.List `tfsdk:"user_optional"`
 }
 
 type AppSettings struct {
@@ -137,6 +139,17 @@ func (r *ResourceApp) Schema(_ context.Context, _ resource.SchemaRequest, res *r
 	stringList := schema.ListAttribute{
 		Optional:    true,
 		ElementType: types.StringType,
+	}
+	optionalScopes := func(kind string) schema.ListAttribute {
+		return schema.ListAttribute{
+			Optional:    true,
+			ElementType: types.StringType,
+			MarkdownDescription: fmt.Sprintf("Scopes in `%[1]s` that users can decline when they install the app "+
+				"(`oauth_config.scopes.%[1]s_optional`). Slack requires every scope listed here to be in `%[1]s` too. "+
+				"Leaving the attribute unset (null) leaves the app's optional scopes untouched, including ones set in "+
+				"the app settings, except that a scope no longer in `%[1]s` stops being optional as well. "+
+				"Set it to `[]` to make every scope required.", kind),
+		}
 	}
 
 	res.Schema = schema.Schema{
@@ -306,8 +319,10 @@ func (r *ResourceApp) Schema(_ context.Context, _ resource.SchemaRequest, res *r
 					"scopes": schema.SingleNestedAttribute{
 						Optional: true,
 						Attributes: map[string]schema.Attribute{
-							"bot":  stringList,
-							"user": stringList,
+							"bot":           stringList,
+							"bot_optional":  optionalScopes("bot"),
+							"user":          stringList,
+							"user_optional": optionalScopes("user"),
 						},
 					},
 				},
@@ -507,6 +522,7 @@ func (r *ResourceApp) Update(ctx context.Context, req resource.UpdateRequest, re
 	pruneZeroObjects(planned)
 
 	merged := mergeManifest(current, planned, managedPathsForPlan(plan))
+	dropDanglingOptionalScopes(merged, plan)
 
 	updated, err := r.client.UpdateAppManifest(ctx, merged, "", state.ID.ValueString())
 	if err != nil {
@@ -590,20 +606,73 @@ func (r *ResourceApp) ImportState(ctx context.Context, req resource.ImportStateR
 // unfurlDomainsPath is the manifest path of features.unfurl_domains.
 var unfurlDomainsPath = []string{"features", "unfurl_domains"}
 
+// The manifest paths of the scope lists and their optional subsets.
+var (
+	botScopesPath          = []string{"oauth_config", "scopes", "bot"}
+	botOptionalScopesPath  = []string{"oauth_config", "scopes", "bot_optional"}
+	userScopesPath         = []string{"oauth_config", "scopes", "user"}
+	userOptionalScopesPath = []string{"oauth_config", "scopes", "user_optional"}
+)
+
 // managedPathsForPlan returns the managed paths Update overlays for plan.
-// features.unfurl_domains is only managed while it is set: unlike the other
-// optional attributes, a null unfurl_domains leaves the exported value in
-// place, so unfurl domains added in the app settings survive an update of an
-// app whose configuration predates the attribute. An explicit [] is set and
-// stays managed, which removes every domain.
+// features.unfurl_domains and the optional scopes are only managed while
+// they are set: unlike the other optional attributes, a null value leaves the
+// exported one in place, so values added in the app settings survive an
+// update of an app whose configuration predates the attribute. An explicit []
+// is set and stays managed, which removes every element.
 func managedPathsForPlan(plan ResourceAppState) [][]string {
-	managed := managedManifestPathsOnce()
-	if plan.Features != nil && !plan.Features.UnfurlDomains.IsNull() {
-		return managed
+	var unset [][]string
+	if plan.Features == nil || plan.Features.UnfurlDomains.IsNull() {
+		unset = append(unset, unfurlDomainsPath)
 	}
-	return slices.DeleteFunc(slices.Clone(managed), func(path []string) bool {
-		return slices.Equal(path, unfurlDomainsPath)
+	var scopes AppOAuthScopes
+	if plan.OAuthConfig != nil && plan.OAuthConfig.Scopes != nil {
+		scopes = *plan.OAuthConfig.Scopes
+	}
+	if scopes.BotOptional.IsNull() {
+		unset = append(unset, botOptionalScopesPath)
+	}
+	if scopes.UserOptional.IsNull() {
+		unset = append(unset, userOptionalScopesPath)
+	}
+
+	return slices.DeleteFunc(slices.Clone(managedManifestPathsOnce()), func(path []string) bool {
+		return slices.ContainsFunc(unset, func(p []string) bool { return slices.Equal(p, path) })
 	})
+}
+
+// dropDanglingOptionalScopes removes, from the optional scope lists plan
+// leaves unset, the scopes that are no longer in the parent list. Those lists
+// are sent back as exported, and Slack rejects the whole manifest when an
+// optional scope is not in its parent list, so removing a scope that is
+// optional on the app would otherwise fail. Lists set in plan are left to
+// Slack's validation. It modifies manifest.
+func dropDanglingOptionalScopes(manifest appmanifest.Document, plan ResourceAppState) {
+	managed := managedPathsForPlan(plan)
+	for _, paths := range []struct{ scopes, optional []string }{
+		{scopes: botScopesPath, optional: botOptionalScopesPath},
+		{scopes: userScopesPath, optional: userOptionalScopesPath},
+	} {
+		if slices.ContainsFunc(managed, func(path []string) bool { return slices.Equal(path, paths.optional) }) {
+			continue
+		}
+		value, _ := lookupPath(manifest, paths.optional)
+		optional, ok := value.([]any)
+		if !ok {
+			continue
+		}
+		value, _ = lookupPath(manifest, paths.scopes)
+		scopes, _ := value.([]any)
+		kept := slices.DeleteFunc(slices.Clone(optional), func(scope any) bool {
+			return !slices.Contains(scopes, scope)
+		})
+		if len(kept) > 0 {
+			setPath(manifest, paths.optional, kept)
+			continue
+		}
+		deletePath(manifest, paths.optional)
+		pruneManagedAncestors(manifest, paths.optional)
+	}
 }
 
 func manifestFromState(ctx context.Context, state ResourceAppState) (*appmanifest.Manifest, diag.Diagnostics) {
@@ -655,9 +724,14 @@ func manifestFromState(ctx context.Context, state ResourceAppState) (*appmanifes
 			diags.Append(d...)
 			user, d := stringsFromList(ctx, state.OAuthConfig.Scopes.User)
 			diags.Append(d...)
-			manifest.OAuthConfig.Scopes = slack.OAuthScopes{
-				Bot:  bot,
-				User: user,
+			botOptional, d := stringsFromList(ctx, state.OAuthConfig.Scopes.BotOptional)
+			diags.Append(d...)
+			userOptional, d := stringsFromList(ctx, state.OAuthConfig.Scopes.UserOptional)
+			diags.Append(d...)
+			manifest.OAuthConfig.Scopes = appmanifest.OAuthScopes{
+				OAuthScopes:  slack.OAuthScopes{Bot: bot, User: user},
+				BotOptional:  botOptional,
+				UserOptional: userOptional,
 			}
 		}
 	}
@@ -698,10 +772,10 @@ func manifestFromState(ctx context.Context, state ResourceAppState) (*appmanifes
 // otherwise. Without this, a config that omits an optional attribute would
 // show a permanent diff against the refreshed state.
 //
-// features.unfurl_domains is the exception: it is only read back while the
-// prior value is set (see managedPathsForPlan). A null prior means the
-// attribute is not managed, so the remote domains are not adopted into state
-// and an unset attribute never shows a diff.
+// features.unfurl_domains and the optional scopes are the exception: they are
+// only read back while the prior value is set (see managedPathsForPlan). A
+// null prior means the attribute is not managed, so the remote value is not
+// adopted into state and an unset attribute never shows a diff.
 func stateFromManifest(ctx context.Context, manifest *appmanifest.Manifest, existing ResourceAppState) (ResourceAppState, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
@@ -727,13 +801,10 @@ func stateFromManifest(ctx context.Context, manifest *appmanifest.Manifest, exis
 		Shortcuts:     shortcutsToState(manifest.Features.Shortcuts, pf.Shortcuts),
 		SlashCommands: slashCommandsToState(manifest.Features.SlashCommands, pf.SlashCommands),
 		WorkflowSteps: workflowStepsToState(manifest.Features.WorkflowSteps, pf.WorkflowSteps),
-		UnfurlDomains: types.ListNull(types.StringType),
 	}
-	if !pf.UnfurlDomains.IsNull() && !pf.UnfurlDomains.IsUnknown() {
-		unfurlDomains, d := normList(ctx, manifest.Features.UnfurlDomains, pf.UnfurlDomains)
-		diags.Append(d...)
-		features.UnfurlDomains = unfurlDomains
-	}
+	unfurlDomains, d := normManagedList(ctx, manifest.Features.UnfurlDomains, pf.UnfurlDomains)
+	diags.Append(d...)
+	features.UnfurlDomains = unfurlDomains
 	if !isZeroAppHome(manifest.Features.AppHome) || pf.AppHome != nil {
 		priorAppHome := pf.AppHome
 		if priorAppHome == nil {
@@ -784,7 +855,11 @@ func stateFromManifest(ctx context.Context, manifest *appmanifest.Manifest, exis
 			diags.Append(d...)
 			user, d := normList(ctx, manifest.OAuthConfig.Scopes.User, priorScopes.User)
 			diags.Append(d...)
-			oauthConfig.Scopes = &AppOAuthScopes{Bot: bot, User: user}
+			botOptional, d := normManagedList(ctx, manifest.OAuthConfig.Scopes.BotOptional, priorScopes.BotOptional)
+			diags.Append(d...)
+			userOptional, d := normManagedList(ctx, manifest.OAuthConfig.Scopes.UserOptional, priorScopes.UserOptional)
+			diags.Append(d...)
+			oauthConfig.Scopes = &AppOAuthScopes{Bot: bot, BotOptional: botOptional, User: user, UserOptional: userOptional}
 		}
 		state.OAuthConfig = oauthConfig
 	}
@@ -875,6 +950,15 @@ func normList(ctx context.Context, remote []string, prior types.List) (types.Lis
 	return types.ListNull(types.StringType), nil
 }
 
+// normManagedList is normList for the attributes that are only managed while
+// they are set: a null prior stays null whatever the remote value is.
+func normManagedList(ctx context.Context, remote []string, prior types.List) (types.List, diag.Diagnostics) {
+	if prior.IsNull() || prior.IsUnknown() {
+		return types.ListNull(types.StringType), nil
+	}
+	return normList(ctx, remote, prior)
+}
+
 func isZeroAppHome(h slack.AppHome) bool {
 	return !h.HomeTabEnabled && !h.MessagesTabEnabled && !h.MessagesTabReadOnlyEnabled
 }
@@ -883,7 +967,9 @@ func isZeroBotUser(b slack.BotUser) bool {
 	return b.DisplayName == "" && !b.AlwaysOnline
 }
 
-func isZeroOAuthScopes(s slack.OAuthScopes) bool {
+// isZeroOAuthScopes ignores the optional lists: Slack only accepts scopes in
+// them that are also in Bot or User.
+func isZeroOAuthScopes(s appmanifest.OAuthScopes) bool {
 	return len(s.Bot) == 0 && len(s.User) == 0
 }
 

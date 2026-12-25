@@ -173,7 +173,9 @@ Optional:
 Optional:
 
 - `bot` (List of String)
+- `bot_optional` (List of String) Scopes in `bot` that users can decline when they install the app (`oauth_config.scopes.bot_optional`). Slack requires every scope listed here to be in `bot` too. Leaving the attribute unset (null) leaves the app's optional scopes untouched, including ones set in the app settings, except that a scope no longer in `bot` stops being optional as well. Set it to `[]` to make every scope required.
 - `user` (List of String)
+- `user_optional` (List of String) Scopes in `user` that users can decline when they install the app (`oauth_config.scopes.user_optional`). Slack requires every scope listed here to be in `user` too. Leaving the attribute unset (null) leaves the app's optional scopes untouched, including ones set in the app settings, except that a scope no longer in `user` stops being optional as well. Set it to `[]` to make every scope required.
 
 
 

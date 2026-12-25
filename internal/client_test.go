@@ -252,6 +252,21 @@ func TestMarshalManifest(t *testing.T) {
 			},
 			want: `{"display_information":{"name":"test"}}`,
 		},
+		{
+			name: "optional scopes are sent",
+			manifest: &appmanifest.Manifest{
+				Manifest: slack.Manifest{Display: slack.Display{Name: "test"}},
+				OAuthConfig: appmanifest.OAuthConfig{
+					Scopes: appmanifest.OAuthScopes{
+						OAuthScopes:  slack.OAuthScopes{Bot: []string{"chat:write"}, User: []string{"users:read"}},
+						BotOptional:  []string{"chat:write"},
+						UserOptional: []string{"users:read"},
+					},
+				},
+			},
+			want: `{"display_information":{"name":"test"},"oauth_config":{"scopes":{"bot":["chat:write"],"bot_optional":["chat:write"],` +
+				`"user":["users:read"],"user_optional":["users:read"]}}}`,
+		},
 	}
 
 	for _, tt := range tests {

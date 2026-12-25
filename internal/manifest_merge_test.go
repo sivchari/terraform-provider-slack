@@ -34,6 +34,8 @@ func TestManagedManifestPaths(t *testing.T) {
 		"features.slash_commands",
 		"features.unfurl_domains",
 		"oauth_config.scopes.bot",
+		"oauth_config.scopes.bot_optional",
+		"oauth_config.scopes.user_optional",
 		"settings.interactivity.is_enabled",
 		"settings.socket_mode_enabled",
 	} {
@@ -399,9 +401,14 @@ func TestManagedPathsForPlan(t *testing.T) {
 			if got != tt.wantManaged {
 				t.Errorf("managedPathsForPlan() manages features.unfurl_domains = %v, want %v", got, tt.wantManaged)
 			}
-			// the other managed paths are unaffected
-			if want := len(managedManifestPathsOnce()); len(paths) != want && len(paths) != want-1 {
-				t.Errorf("len(managedPathsForPlan()) = %d, want %d or %d", len(paths), want, want-1)
+			// the other managed paths are unaffected, except for the
+			// optional scopes, which are unset here
+			want := len(managedManifestPathsOnce()) - 2
+			if !tt.wantManaged {
+				want--
+			}
+			if len(paths) != want {
+				t.Errorf("len(managedPathsForPlan()) = %d, want %d", len(paths), want)
 			}
 		})
 	}
