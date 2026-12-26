@@ -112,6 +112,12 @@ func TestAccAppResourceManifestLengthLimits(t *testing.T) {
 						PlanOnly:    true,
 						ExpectError: wantErr(f.minLen - 1),
 					},
+					resource.TestStep{
+						// "" is omitted from the manifest, like null.
+						Config:             testAccAppResourceLengthConfig(f.render("")),
+						PlanOnly:           true,
+						ExpectNonEmptyPlan: true,
+					},
 				)
 			}
 

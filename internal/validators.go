@@ -162,7 +162,9 @@ func (v oneOfStringValidator) ValidateString(ctx context.Context, req validator.
 }
 
 // stringLengthBetween rejects a string whose length is outside
-// [minLength, maxLength]. A minLength of 0 sets only an upper bound.
+// [minLength, maxLength]. A minLength of 0 sets only an upper bound. An empty
+// string is always accepted: the optional manifest fields are omitted when
+// empty, so Slack never sees a value that is too short.
 //
 // The length is counted in Unicode code points rather than bytes, as Slack
 // does for app manifest fields: a 109-character Japanese long_description,
@@ -195,7 +197,7 @@ func (v stringLengthBetweenValidator) ValidateString(_ context.Context, req vali
 		return
 	}
 	length := utf8.RuneCountInString(req.ConfigValue.ValueString())
-	if length >= v.minLength && length <= v.maxLength {
+	if length == 0 || length >= v.minLength && length <= v.maxLength {
 		return
 	}
 	resp.Diagnostics.AddAttributeError(

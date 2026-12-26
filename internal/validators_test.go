@@ -181,6 +181,7 @@ func TestStringLengthBetween_ValidateString(t *testing.T) {
 		{name: "below the minimum", minLen: 3, maxLen: 5, value: types.StringValue("ab"), wantErr: true, wantInMsg: "has 2 characters"},
 		{name: "above the maximum", minLen: 3, maxLen: 5, value: types.StringValue("abcdef"), wantErr: true, wantInMsg: "has 6 characters"},
 		{name: "no minimum accepts empty", maxLen: 5, value: types.StringValue("")},
+		{name: "empty is skipped despite the minimum", minLen: 3, maxLen: 5, value: types.StringValue("")},
 		// Slack counts characters, not bytes: "あいう" is 9 bytes in UTF-8.
 		{name: "multibyte characters count once", minLen: 3, maxLen: 3, value: types.StringValue("あいう")},
 		{name: "multibyte below the minimum", minLen: 3, maxLen: 5, value: types.StringValue("あい"), wantErr: true, wantInMsg: "has 2 characters"},
